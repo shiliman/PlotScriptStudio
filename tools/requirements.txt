@@ -1,0 +1,5 @@
+# Only needed to regenerate the traced example; the PlotScriptStudio executable does not need Python.
+Pillow==12.3.0
+numpy==2.3.5
+opencv-python-headless==5.1.0.95
+potracer==0.0.4

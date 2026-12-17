@@ -1,0 +1,11 @@
+# Local development dependency cache (about 126 MB); install tools/requirements.txt instead
+tools/_vendor/
+__pycache__/
+*.pyc
+
+# Transient output
+*.tmp
+*.log
+Thumbs.db
+desktop.ini
+.DS_Store
