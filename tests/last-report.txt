@@ -17,6 +17,8 @@ PASS  T16 非法颜色被拒绝  [errors=1 first=第 2 行：颜色必须是 # �
 PASS  T17 非法笔宽被拒绝  [errors=1 first=第 2 行：笔宽允许范围是 0.5 到 80。]
 PASS  T18 非法速度被拒绝  [errors=1 first=第 2 行：速度允许范围是 5 到 5000。]
 PASS  T19 CANVAS 过小被拒绝  [errors=1 first=第 1 行：画布宽高允许范围是 200 到 4000。]
+PASS  T19b CANVAS 面积过大被拒绝  [errors=1 first=第 1 行：画布面积过大：宽×高不能超过 4,000,000 像素（例如 2000×2000）。]
+PASS  T19c CANVAS 面积上限内通过  [ops=1]
 PASS  T20 CANVAS 重复声明被拒绝  [errors=1 first=第 2 行：CANVAS 只能声明一次。]
 PASS  T21 CANVAS 出现在绘制后报错  [errors=1 first=第 2 行：CANVAS 必须在绘制指令之前声明。]
 PASS  T22 空脚本被拒绝  [errors=1 first=脚本里没有可绘制的内容。请至少写一条 MOVE / LINE / PLINE / ARC / CIRCLE / ELLIPSE / RECT / FILL / PAINT / POLY。]
@@ -74,4 +76,4 @@ PASS  E03 示例解析：03-闭合曲线与填充.pscript  [lines=742 ops=560]
 PASS  E06 示例实际绘制：03-闭合曲线与填充.pscript  [strokes=515 opaquePixels=477263]
 PASS  E09 小星球实验了多次填充  [fills=20]
 
-RESULT passed=75 failed=0 total=75
+RESULT passed=77 failed=0 total=77

@@ -672,8 +672,48 @@ namespace PlotScript
 
             timer.Stop();
             watch.Reset();
-            engine.Dispose();
-            engine = new RasterEngine(candidate.CanvasWidth, candidate.CanvasHeight, 2);
+            // 先释放旧引擎再创建新引擎，避免新旧两份四层位图同时驻留；
+            // 极端情况下构造函数失败时由 RasterEngine 自己清理半成品。
+            if (engine != null)
+            {
+                engine.Dispose();
+                engine = null;
+                canvas.Engine = null;
+            }
+            RasterEngine nextEngine = null;
+            try
+            {
+                nextEngine = new RasterEngine(candidate.CanvasWidth, candidate.CanvasHeight, 2);
+            }
+            catch (OutOfMemoryException)
+            {
+                program = null; running = false; paused = false; finished = false;
+                cursorOp = 0; progressInOp = 0f;
+                totalMoves = totalStrokes = totalFills = 0; filledPixels = 0;
+                progressBar.Fraction = 0f;
+                lblStatus.ForeColor = C_Warn;
+                lblStatus.Text = "内存不足 · 未开始绘制";
+                lblProgress.Text = "画布太大，请把 CANVAS 宽高调小，或关闭其他占用内存的程序后再试。";
+                MessageBox.Show("画布过大，内存不足。请把 CANVAS 宽高调小（总像素不超过 4,000,000，例如 2000×2000）后再试。", "内存不足", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                UpdateUi();
+                canvas.Invalidate();
+                return false;
+            }
+            catch (Exception ex)
+            {
+                program = null; running = false; paused = false; finished = false;
+                cursorOp = 0; progressInOp = 0f;
+                totalMoves = totalStrokes = totalFills = 0; filledPixels = 0;
+                progressBar.Fraction = 0f;
+                lblStatus.ForeColor = C_Warn;
+                lblStatus.Text = "画布创建失败 · 未开始绘制";
+                lblProgress.Text = "请检查画布尺寸后重试。";
+                MessageBox.Show("无法创建画布：" + ex.Message, "画布创建失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                UpdateUi();
+                canvas.Invalidate();
+                return false;
+            }
+            engine = nextEngine;
             canvas.Engine = engine;
             program = candidate;
             dirty = false;
@@ -796,7 +836,8 @@ namespace PlotScript
             if (op.Kind == OpKind.Stroke)
             {
                 // 暂停中的笔迹只有前缀在临时层；单步提交整笔，不能只补画尾段再丢掉前缀。
-                engine.CommitActiveStroke(op);
+                try { engine.CommitActiveStroke(op); }
+                catch (OutOfMemoryException) { AbortForOutOfMemory(); return; }
                 cursorOp++;
                 progressInOp = 0f;
                 lblStatus.ForeColor = C_Text;
@@ -804,16 +845,20 @@ namespace PlotScript
             }
             else if (op.Kind == OpKind.Fill)
             {
-                cursorOp++;
                 lblStatus.ForeColor = C_Text;
                 if (op.Points.Count >= 3)
                 {
-                    engine.FillPolygon(op);
+                    try { engine.FillPolygon(op); }
+                    catch (OutOfMemoryException) { AbortForOutOfMemory(); return; }
+                    cursorOp++;
                     lblStatus.Text = string.Format("单步暂停 · 第 {0} 行填好了一块轮廓", op.SourceLine);
                 }
                 else
                 {
-                    int n = engine.FloodFill(op.X, op.Y, op.StrokeColor, op.ExactFill);
+                    int n;
+                    try { n = engine.FloodFill(op.X, op.Y, op.StrokeColor, op.ExactFill); }
+                    catch (OutOfMemoryException) { AbortForOutOfMemory(); return; }
+                    cursorOp++;
                     filledPixels += n;
                     lblStatus.Text = string.Format(CultureInfo.InvariantCulture, "单步暂停 · 第 {0} 行填充了 {1:N0} 个像素", op.SourceLine, n);
                 }
@@ -830,16 +875,35 @@ namespace PlotScript
         private void OnTimerTick(object sender, EventArgs e)
         {
             if (!running || paused || program == null) return;
-            double now = watch.Elapsed.TotalSeconds;
-            double dt = now - lastTickSeconds;
-            lastTickSeconds = now;
-            if (dt <= 0) return;
-            if (dt > 0.06) dt = 0.06;
-            Advance((float)dt * speedFactor);
-            UpdatePen();
-            UpdateProgress();
+            try
+            {
+                double now = watch.Elapsed.TotalSeconds;
+                double dt = now - lastTickSeconds;
+                lastTickSeconds = now;
+                if (dt <= 0) return;
+                if (dt > 0.06) dt = 0.06;
+                Advance((float)dt * speedFactor);
+                UpdatePen();
+                UpdateProgress();
+                canvas.Invalidate();
+                if (!running) UpdateUi();
+            }
+            catch (OutOfMemoryException)
+            {
+                AbortForOutOfMemory();
+            }
+        }
+
+        private void AbortForOutOfMemory()
+        {
+            timer.Stop();
+            running = false; paused = false; finished = false;
+            lblStatus.ForeColor = C_Warn;
+            lblStatus.Text = "内存不足 · 绘制已停止";
+            lblProgress.Text = "请把 CANVAS 调小，或去掉较大的 FILL/PAINT 后再试。";
+            UpdateUi();
             canvas.Invalidate();
-            if (!running) UpdateUi();
+            MessageBox.Show("绘制时内存不足，已停止。请把 CANVAS 宽高调小（总像素不超过 4,000,000），或去掉较大的 FILL/PAINT 后重试。", "内存不足", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         private void Advance(float elapsedSeconds)
@@ -1017,7 +1081,7 @@ namespace PlotScript
             btnPause.BackColor = paused ? Color.FromArgb(69, 54, 39) : Color.FromArgb(22, 42, 62);
             btnPause.ForeColor = paused ? Color.FromArgb(255, 205, 140) : C_Text;
             btnStep.Enabled = !(running && !paused);
-            btnReset.Enabled = program != null || engine.RenderedStrokes.Count > 0;
+            btnReset.Enabled = program != null || (engine != null && engine.RenderedStrokes.Count > 0);
             bool canSave = engine != null && (engine.RenderedStrokes.Count > 0 || engine.HasFilledPixels);
             btnSavePng.Enabled = canSave;
             btnSaveSvg.Enabled = canSave;

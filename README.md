@@ -12,6 +12,8 @@
 
 双击 `build\PlotScriptStudio.exe`。建议把整个 `build` 文件夹放在一起，因为三份内置示例在 `build\examples`，成品预览在 `build\previews`。
 
+首次运行如果 Windows SmartScreen 提示“未知发布者”，这是 exe 未做代码签名的提示：点“更多信息 → 仍要运行”，或在文件属性里勾选“解除锁定”。程序不联网、不需要管理员权限。
+
 - 左侧是脚本编辑器，可以直接改；改动后标题处显示“已修改，未运行”，重新运行才会采用新稿。
 - 右侧是画布，笔尖是带十字的小圆圈；成品图与画布网格分开，网格不会写入导出文件。
 - 下方按钮：`运行`、`暂停/继续`、`单步`、`重置`。`Ctrl+Enter` 等同运行或继续；`1×–2×` 的时长来自指令里的 `SPEED`，界面上的“速度”只是播放倍率（0.25×–2.00×），不会改变最终图像。
@@ -61,7 +63,7 @@ POLY 500 450 560 470 600 430 570 390 520 400
 
 | 指令 | 写法 | 作用 |
 |---|---|---|
-| 画布 | `CANVAS 宽 高` | 可省略，默认 1000×700；宽高各 200–4000，只能写一次并放在绘图指令前。 |
+| 画布 | `CANVAS 宽 高` | 可省略，默认 1000×700；宽高各 200–4000，且宽×高不能超过 4,000,000 像素（如 2000×2000、4000×1000；4000×4000 会报错），只能写一次并放在绘图指令前。 |
 | 颜色 | `COLOR #RRGGBB` | 之后的笔画、FILL、POLY、PAINT 都用它，默认 `#67b7ff`。 |
 | 线宽 | `WIDTH n` | 笔画粗细 0.5–80，默认 6。 |
 | 笔速 | `SPEED n` | 每一笔的运笔速度，逻辑单位/秒，5–5000，默认 180。 |
@@ -96,7 +98,7 @@ POLY 500 450 560 470 600 430 570 390 520 400
 PlotScriptStudio\
 ├─ build\PlotScriptStudio.exe       最终程序，单 exe，无安装包
 ├─ build\examples\*.pscript         程序运行时加载的三份内置示例
-├─ build\previews\                  三份示例成品 + 软件界面截图
+├─ build\previews\                  示例成品（fish/part/planet，fish 另含 svg）
 ├─ docs\ui-final.png                本轮真实窗口验收截图
 ├─ docs\ui-progress.png             重绘示例播放到中段的截图
 ├─ examples\                        三份示例脚本源
@@ -107,35 +109,51 @@ PlotScriptStudio\
 ├─ tools\trace_reference.py         色阶清理与早期描线实验（供上面脚本复用 clean_labels）
 ├─ tools\_vendor\                   可选的本机开发依赖缓存（不入库；成品运行不需要）
 ├─ tools\make_examples.mjs          第二、三份手写程序化示例的生成器
+├─ build.ps1                        一键编译并跑自动测试（-NoTests 只编译）
+├─ .github\workflows\ci.yml         GitHub Actions 构建与测试
+├─ LICENSE                          MIT
 ├─ tests\PlotScript.Tests.cs        自动测试源码
 ├─ tests\last-report.txt            最近一次完整测试报告
-└─ tests\PlotScript.Tests.exe       已编译的测试驱动
+├─ tests\PlotScript.Tests.exe       已编译的测试驱动
+├─ tests\ui-acceptance.ps1          真实窗口冒烟验收脚本
+└─ tests\ui-acceptance-report.txt   最近一次 UI 验收报告
 ```
 
 ### 重新编译
 
-程序由 Windows 自带的 C# 编译器（.NET Framework 4 csc）直接构建。先在项目根目录打开 PowerShell，并关掉正在运行的画线台，否则 exe 被占用：
+程序由 Windows 自带的 C# 编译器（.NET Framework 4 csc）直接构建。先在项目根目录打开 PowerShell，并关掉正在运行的画线台，否则 exe 被占用。一键编译并跑全部测试：
 
 ```powershell
-$csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+.\build.ps1
+```
+
+脚本从 `$env:WINDIR` 取 csc 路径，不依赖某台机器的固定盘符；可加 `-NoTests` 只编译不跑测试。GitHub Actions 的 `windows-latest` runner 执行同一份 `.github\workflows\ci.yml`。
+
+等价的纯手工命令（路径也按 `$env:WINDIR` 取）：
+
+```powershell
+$csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 & $csc /nologo /optimize+ /target:winexe /out:build\PlotScriptStudio.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll .\src\PlotScript.Core.cs .\src\Program.cs
 & $csc /nologo /optimize+ /target:exe /out:tests\PlotScript.Tests.exe /r:System.Drawing.dll /r:System.Xml.dll .\src\PlotScript.Core.cs .\tests\PlotScript.Tests.cs
 .\tests\PlotScript.Tests.exe .
 ```
 
-当前自动测试结果见 `tests\last-report.txt`：**passed=75 failed=0 total=75**。覆盖解析与错误行号、全部笔形边界、FILL/PAINT 闭包与防近色重填、POLY/PLINE 几何与 SVG 真矢量断言、动画临时层隔离、静态/动画最终逐像素一致，以及三个示例的整图验收。
+当前自动测试结果见 `tests\last-report.txt`：**passed=77 failed=0 total=77**。覆盖解析与错误行号、画布面积上限、全部笔形边界、FILL/PAINT 闭包与防近色重填、POLY/PLINE 几何与 SVG 真矢量断言、动画临时层隔离、静态/动画最终逐像素一致，以及三个示例的整图验收。
 
 还要重新生成小肥鱼：按 `tools\requirements.txt` 安装 Pillow、numpy、OpenCV、potracer 后运行 `python tools\trace_potrace.py --out examples\01-小肥鱼.pscript`；再把输出复制到 `build\examples` 并用 `--render` 重出预览。生成过程只是开发期工具，跟最终 exe 的运行无关；仓库不带 126 MB 的 `_vendor` 二进制缓存，公开仓库里只需要按需安装这几个包。
 
 ### 真实窗口验收
 
-本轮最终构建在真实 WinForms 窗口里通过界面点击走完：切换到 2× 倍速 → 运行 → 中途暂停（截图一致、笔尖停在笔画中段）→ 点一次单步新增 1 笔且前半成品不消失 → 继续 → 跑到“绘制完成 · 193 段笔画 · 193 次填充、进度 100%”。整段重绘在 2× 下实测约半分钟（受界面计时精度影响，不是精确的脚本理论值），想慢慢看可以调到 1× 或 0.5×。另实测过 `保存 PNG` 弹窗落盘、`导出 SVG`、`重置`、倍速滑块；CLI 的 `--render`、`--svg`、`--transparent` 和错误退出码均有独立执行记录。截图来自实际程序窗口，不是离屏 HTML 模拟。
+自动冒烟验收：`powershell -ExecutionPolicy Bypass -File .\tests\ui-acceptance.ps1`，结果见 `tests\ui-acceptance-report.txt`。脚本用 800×400 两段笔画脚本走 运行 → 暂停 → 单步 → 继续 → 完成，并断言暂停期间进度不变；PowerShell 5.1 与 7 都能运行。报告里带当前 exe 的 SHA-256。
+
+更早的 2× 完整重绘（193 段笔画、193 次填充、约半分钟）是人工验收记录：截图 `docs/ui-final.png` 与 `docs/ui-progress.png` 来自真实窗口，不是离屏 HTML 模拟；该长流程尚未纳入自动脚本。另实测过 `保存 PNG` 弹窗落盘、`导出 SVG`、`重置`、倍速滑块；CLI 的 `--render`、`--svg`、`--transparent` 和错误退出码均有独立执行记录。
 
 ## 发布包
 
-- `release\PlotScriptStudio-v1.0.0-portable-win64.zip`：给日常使用/转交的干净绿色包（约 1.28 MB），解压后保留目录，直接运行 `PlotScriptStudio.exe`。包内只有主程序、三份示例、成品预览、两张真实截图、面向使用者的 `使用说明.md` 和 `SHA256SUMS.txt`；源码、测试驱动、参考原图及 126 MB 的开发期描摹依赖不在绿色包里。
-- 归档 SHA-256：`CCCE67F3E6EA8C0739E3E3130628208D03F4B74E66CC9616A03E88135F27B1BC`。
-- `release\使用说明.md` 是包内说明的可读副本；归档已解压到全新临时目录复验：12 个文件校验值全匹配，包内 exe 直接渲染第一条示例退出码 0，2601×2061 输出与预览逐像素一致，文本与二进制未命中本机用户名或用户目录路径。
+- `release\PlotScriptStudio-v1.0.0-portable-win64.zip`：给日常使用/转交的干净绿色包，解压后保留目录，直接运行 `PlotScriptStudio.exe`。包内包含主程序、三份示例、成品预览、两张真实截图、面向使用者的 `使用说明.md`、`LICENSE` 和 `SHA256SUMS.txt`；源码、测试驱动、参考原图及 126 MB 的开发期描摹依赖不在绿色包里。
+- exe 未做代码签名，首次运行可能触发 SmartScreen“未知发布者”提示；包内《使用说明》写了“更多信息 → 仍要运行 / 属性 → 解除锁定”的处理方式。
+- 归档 SHA-256：`351f5a20b30ec2524f04228df0a0347b2ce50765f6226df478ddbd3eb6317b63`。
+- `release\使用说明.md` 是包内说明的可读副本；归档已解压到全新临时目录复验：12 个文件校验值全匹配（包内共 13 个文件，含 `SHA256SUMS.txt`），包内 exe 直接渲染第一条示例退出码 0，2601×2061 输出与预览逐像素一致，文本与二进制未命中本机用户名或用户目录路径。
 
 ## 当前边界
 

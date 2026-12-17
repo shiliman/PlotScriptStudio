@@ -1,0 +1,11 @@
+PlotScriptStudio UI acceptance
+Time: 2026-12-17 18:55:34
+Exe: build\PlotScriptStudio.exe
+ExeSHA256: 174B348625685D3076B95F10DEC5B04C8AE216B4E756348A1C8F9558C08DAD29
+run: 正在按指令绘制…
+pause: 已暂停 · 笔尖停在当前位置
+pause frozen: 进度 18%  ·  笔画 0/2  ·  笔宽 6  ·  笔尖 (54.6, 27.3)
+step: 单步暂停 · 第 8 行完成了 1 段笔画
+done: 绘制完成 · 2 段笔画 · 0 次填充
+progress: 进度 100%  ·  笔画 2/2  ·  笔宽 10  ·  笔尖 (700.0, 60.0)
+result: PASS

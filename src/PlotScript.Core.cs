@@ -58,6 +58,12 @@ namespace PlotScript
 
     public static class CommandParser
     {
+        // At the fixed 2x supersampling and four ARGB layers, 4M logical pixels
+        // already needs about 256 MB just for the bitmaps. Keep the guard here
+        // so every entry point (GUI, CLI and tests) rejects oversized canvases
+        // before RasterEngine starts allocating.
+        public const int MaxCanvasPixels = 4000000;
+
         private static readonly Regex TokenSplit = new Regex(@"[\s,]+", RegexOptions.Compiled);
 
         private static string CleanLine(string raw)
@@ -159,6 +165,8 @@ namespace PlotScript
                             { Fail(errors, lineNo, "CANVAS 的宽高必须是整数。"); break; }
                             if (iw < 200 || iw > 4000 || ih < 200 || ih > 4000)
                             { Fail(errors, lineNo, "画布宽高允许范围是 200 到 4000。"); break; }
+                            if ((long)iw * ih > MaxCanvasPixels)
+                            { Fail(errors, lineNo, string.Format("画布面积过大：宽×高不能超过 {0:N0} 像素（例如 2000×2000）。", MaxCanvasPixels)); break; }
                             if (model.Operations.Count > 0)
                             { Fail(errors, lineNo, "CANVAS 必须在绘制指令之前声明。"); break; }
                             sawCanvas = true;
@@ -398,6 +406,7 @@ namespace PlotScript
         private readonly Graphics activeGraphics;
         private readonly Bitmap strokeMask;
         private readonly Graphics strokeMaskGraphics;
+        private bool disposed;
 
         public RasterEngine(int canvasWidth, int canvasHeight, int scale)
         {
@@ -406,19 +415,27 @@ namespace PlotScript
             Scale = scale;
             int pw = canvasWidth * scale + 1;
             int ph = canvasHeight * scale + 1;
-            ArtBitmap = new Bitmap(pw, ph, PixelFormat.Format32bppArgb);
-            FillsLayer = new Bitmap(pw, ph, PixelFormat.Format32bppArgb);
-            ActiveLayer = new Bitmap(pw, ph, PixelFormat.Format32bppArgb);
-            strokeMask = new Bitmap(pw, ph, PixelFormat.Format32bppArgb);
-            artGraphics = Graphics.FromImage(ArtBitmap);
-            fillsGraphics = Graphics.FromImage(FillsLayer);
-            activeGraphics = Graphics.FromImage(ActiveLayer);
-            strokeMaskGraphics = Graphics.FromImage(strokeMask);
-            Configure(artGraphics);
-            Configure(fillsGraphics);
-            Configure(activeGraphics);
-            Configure(strokeMaskGraphics);
-            Clear();
+            try
+            {
+                ArtBitmap = new Bitmap(pw, ph, PixelFormat.Format32bppArgb);
+                FillsLayer = new Bitmap(pw, ph, PixelFormat.Format32bppArgb);
+                ActiveLayer = new Bitmap(pw, ph, PixelFormat.Format32bppArgb);
+                strokeMask = new Bitmap(pw, ph, PixelFormat.Format32bppArgb);
+                artGraphics = Graphics.FromImage(ArtBitmap);
+                fillsGraphics = Graphics.FromImage(FillsLayer);
+                activeGraphics = Graphics.FromImage(ActiveLayer);
+                strokeMaskGraphics = Graphics.FromImage(strokeMask);
+                Configure(artGraphics);
+                Configure(fillsGraphics);
+                Configure(activeGraphics);
+                Configure(strokeMaskGraphics);
+                Clear();
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
         }
 
         private static void Configure(Graphics g)
@@ -581,26 +598,48 @@ namespace PlotScript
             if (sy < 0) sy = 0; if (sy >= h) sy = h - 1;
             int repl = replacement.ToArgb();
             Rectangle rect = new Rectangle(0, 0, w, h);
-            BitmapData bd = ArtBitmap.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
-            int rowInts = bd.Stride / 4;
-            int[] pixels = new int[rowInts * h];
-            Marshal.Copy(bd.Scan0, pixels, 0, pixels.Length);
+            int rowInts;
+            int[] pixels;
+            BitmapData bd = ArtBitmap.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                rowInts = bd.Stride / 4;
+                pixels = new int[rowInts * h];
+                Marshal.Copy(bd.Scan0, pixels, 0, pixels.Length);
+            }
+            finally
+            {
+                ArtBitmap.UnlockBits(bd);
+            }
             int target = pixels[sy * rowInts + sx];
             bool targetTransparent = Channel(target, 24) <= 48;
             // 写入色若仍落在目标色的容差内，扫描线永远无法把新像素与旧区域区分开。
             // 同色/近色重填没有可见变化，直接跳过，不能进入洪泛循环。
-            if (exact ? repl == target : Matches(repl, target, targetTransparent))
+            if (exact ? repl == target : Matches(repl, target, targetTransparent)) return 0;
+
+            // 笔画保护层只需要 alpha 是否存在，压成 0/1/2 的字节数组，避免再持有一份 int[]。
+            // 0 = 可填，1 = 被已有笔画保护，2 = 本次已填。
+            byte[] mask = new byte[rowInts * h];
+            BitmapData md = strokeMask.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
             {
-                ArtBitmap.UnlockBits(bd);
-                return 0;
+                int[] row = new int[rowInts];
+                IntPtr rowPtr = md.Scan0;
+                for (int y = 0; y < h; y++)
+                {
+                    Marshal.Copy(rowPtr, row, 0, rowInts);
+                    rowPtr = new IntPtr(rowPtr.ToInt64() + md.Stride);
+                    int baseIdx = y * rowInts;
+                    for (int x = 0; x < rowInts; x++)
+                        if (((row[x] >> 24) & 255) != 0) mask[baseIdx + x] = 1;
+                }
+            }
+            finally
+            {
+                strokeMask.UnlockBits(md);
             }
 
-            List<int> changed = new List<int>(4096);
             Stack<int> seeds = new Stack<int>();
-            BitmapData md = strokeMask.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-            int[] mask = new int[rowInts * h];
-            Marshal.Copy(md.Scan0, mask, 0, mask.Length);
-            strokeMask.UnlockBits(md);
             seeds.Push(sy * rowInts + sx);
             int filled = 0;
             while (seeds.Count > 0)
@@ -617,32 +656,51 @@ namespace PlotScript
                 {
                     int idx = y * rowInts + xi;
                     pixels[idx] = repl;
-                    changed.Add(idx);
+                    mask[idx] = 2;
                     filled++;
                 }
                 if (y > 0) PushRuns(pixels, mask, seeds, y - 1, xl, xr, rowInts, target, targetTransparent, exact);
                 if (y < h - 1) PushRuns(pixels, mask, seeds, y + 1, xl, xr, rowInts, target, targetTransparent, exact);
             }
-            Marshal.Copy(pixels, 0, bd.Scan0, pixels.Length);
-            ArtBitmap.UnlockBits(bd);
+            if (filled == 0) return 0;
 
-            if (filled > 0)
+            bd = ArtBitmap.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try
             {
-                BitmapData fd = FillsLayer.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
-                int frow = fd.Stride / 4;
-                int[] fp = new int[frow * h];
-                Marshal.Copy(fd.Scan0, fp, 0, fp.Length);
-                for (int i = 0; i < changed.Count; i++)
-                {
-                    int idx = changed[i];
-                    int yy = idx / rowInts;
-                    int xx = idx - yy * rowInts;
-                    fp[yy * frow + xx] = repl;
-                }
-                Marshal.Copy(fp, 0, fd.Scan0, fp.Length);
-                FillsLayer.UnlockBits(fd);
-                HasFilledPixels = true;
+                Marshal.Copy(pixels, 0, bd.Scan0, pixels.Length);
             }
+            finally
+            {
+                ArtBitmap.UnlockBits(bd);
+            }
+
+            BitmapData fd = FillsLayer.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+            try
+            {
+                int frow = fd.Stride / 4;
+                int[] row = new int[frow];
+                IntPtr rowPtr = fd.Scan0;
+                for (int y = 0; y < h; y++)
+                {
+                    int baseIdx = y * rowInts;
+                    bool changed = false;
+                    for (int x = 0; x < w; x++)
+                        if (mask[baseIdx + x] == 2) { changed = true; break; }
+                    if (changed)
+                    {
+                        Marshal.Copy(rowPtr, row, 0, frow);
+                        for (int x = 0; x < w; x++)
+                            if (mask[baseIdx + x] == 2) row[x] = repl;
+                        Marshal.Copy(row, 0, rowPtr, frow);
+                    }
+                    rowPtr = new IntPtr(rowPtr.ToInt64() + fd.Stride);
+                }
+            }
+            finally
+            {
+                FillsLayer.UnlockBits(fd);
+            }
+            HasFilledPixels = true;
             return filled;
         }
 
@@ -669,12 +727,12 @@ namespace PlotScript
             HasFilledPixels = true;
         }
 
-        private static bool CanFill(int[] pixels, int[] mask, int idx, int target, bool targetTransparent, bool exact)
+        private static bool CanFill(int[] pixels, byte[] mask, int idx, int target, bool targetTransparent, bool exact)
         {
-            return ((mask[idx] >> 24) & 255) == 0 && (exact ? pixels[idx] == target : Matches(pixels[idx], target, targetTransparent));
+            return mask[idx] == 0 && (exact ? pixels[idx] == target : Matches(pixels[idx], target, targetTransparent));
         }
 
-        private static void PushRuns(int[] pixels, int[] mask, Stack<int> seeds, int y, int xl, int xr, int rowInts, int target, bool targetTransparent, bool exact)
+        private static void PushRuns(int[] pixels, byte[] mask, Stack<int> seeds, int y, int xl, int xr, int rowInts, int target, bool targetTransparent, bool exact)
         {
             bool inRun = false;
             for (int x = xl; x <= xr; x++)
@@ -742,14 +800,16 @@ namespace PlotScript
 
         public void Dispose()
         {
-            artGraphics.Dispose();
-            fillsGraphics.Dispose();
-            activeGraphics.Dispose();
-            strokeMaskGraphics.Dispose();
-            ArtBitmap.Dispose();
-            FillsLayer.Dispose();
-            ActiveLayer.Dispose();
-            strokeMask.Dispose();
+            if (disposed) return;
+            disposed = true;
+            if (artGraphics != null) artGraphics.Dispose();
+            if (fillsGraphics != null) fillsGraphics.Dispose();
+            if (activeGraphics != null) activeGraphics.Dispose();
+            if (strokeMaskGraphics != null) strokeMaskGraphics.Dispose();
+            if (ArtBitmap != null) ArtBitmap.Dispose();
+            if (FillsLayer != null) FillsLayer.Dispose();
+            if (ActiveLayer != null) ActiveLayer.Dispose();
+            if (strokeMask != null) strokeMask.Dispose();
         }
     }
 

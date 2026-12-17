@@ -115,6 +115,8 @@ internal static class Program
         CheckParse("T17 非法笔宽被拒绝", "CANVAS 300 300\nWIDTH 0\n", false);
         CheckParse("T18 非法速度被拒绝", "CANVAS 300 300\nSPEED 99999\n", false);
         CheckParse("T19 CANVAS 过小被拒绝", "CANVAS 100 100\n", false);
+        CheckParse("T19b CANVAS 面积过大被拒绝", "CANVAS 4000 4000\n", false);
+        CheckParse("T19c CANVAS 面积上限内通过", "CANVAS 4000 1000\nMOVE 10 10\n", true);
         CheckParse("T20 CANVAS 重复声明被拒绝", "CANVAS 300 300\nCANVAS 400 400\n", false);
         CheckParse("T21 CANVAS 出现在绘制后报错", "MOVE 10 10\nCANVAS 300 300\n", false);
         CheckParse("T22 空脚本被拒绝", "# only a comment\n\n", false);
